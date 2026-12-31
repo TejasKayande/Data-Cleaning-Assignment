@@ -13,11 +13,8 @@ load_dotenv()
 AWS_REGION = os.getenv("AWS_REGION", "ap-south-1")
 S3_BUCKET = os.getenv("S3_BUCKET")
 
-s3_client = boto3.client("s3", region_name=AWS_REGION)
-connection = duckdb.connect()
 
-
-def load_parquet_from_s3(key, table_name):
+def load_parquet_from_s3(s3_client, connection, key, table_name):
     response = s3_client.get_object(
         Bucket=S3_BUCKET,
         Key=key
@@ -33,51 +30,69 @@ def load_parquet_from_s3(key, table_name):
     print(f"Loaded {table_name} from S3")
 
 
-def main():
-    load_parquet_from_s3(
-        "gold/dim_product/dim_product.parquet",
-        "dim_product"
+def run_queries():
+    if not S3_BUCKET:
+        raise ValueError("S3_BUCKET is missing")
+
+    s3_client = boto3.client(
+        "s3",
+        region_name=AWS_REGION
     )
 
-    load_parquet_from_s3(
-        "gold/dim_customer/dim_customer.parquet",
-        "dim_customer"
-    )
+    connection = duckdb.connect(":memory:")
 
-    load_parquet_from_s3(
-        "gold/fact_cart_items/fact_cart_items.parquet",
-        "fact_cart_items"
-    )
-    # print("\nCustomer columns:")
-    # print(connection.execute("DESCRIBE dim_customer").fetchdf())
-    # 
-    # print("\nFact columns:")
-    # print(connection.execute("DESCRIBE fact_cart_items").fetchdf())
+    try:
+        load_parquet_from_s3(
+            s3_client,
+            connection,
+            "gold/dim_product/dim_product.parquet",
+            "dim_product"
+        )
 
-    with open("queries.sql", "r", encoding="utf-8") as file:
-        sql = file.read()
+        load_parquet_from_s3(
+            s3_client,
+            connection,
+            "gold/dim_customer/dim_customer.parquet",
+            "dim_customer"
+        )
 
-    # Execute each query separately using semicolons.
-    # Remove SQL comment lines before splitting statements.
-    sql = "\n".join(
-        line for line in sql.splitlines()
-        if not line.strip().startswith("--")
-    )
-    
-    queries = [
-        query.strip()
-        for query in sql.split(";")
-        if query.strip()
-    ]
+        load_parquet_from_s3(
+            s3_client,
+            connection,
+            "gold/fact_cart_items/fact_cart_items.parquet",
+            "fact_cart_items"
+        )
 
-    for index, query in enumerate(queries, start=1):
-        print(f"\n{'=' * 60}")
-        print(f"QUERY {index}")
-        print("=" * 60)
+        with open("queries.sql", "r", encoding="utf-8") as file:
+            sql = file.read()
 
-        result = connection.execute(query)
-        print(result.fetchdf().to_string(index=False))
+        sql = "\n".join(
+            line for line in sql.splitlines()
+            if not line.strip().startswith("--")
+        )
+
+        queries = [
+            query.strip()
+            for query in sql.split(";")
+            if query.strip()
+        ]
+
+        for index, query in enumerate(queries, start=1):
+            print(f"\n{'=' * 60}")
+            print(f"QUERY {index}")
+            print("=" * 60)
+
+            result = connection.execute(query)
+            print(result.fetchdf().to_string(index=False))
+
+        return {
+            "status": "SUCCESS",
+            "queries_executed": len(queries)
+        }
+
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":
-    main()
+    run_queries()
